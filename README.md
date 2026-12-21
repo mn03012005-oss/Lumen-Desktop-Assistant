@@ -1,10 +1,10 @@
 # Lumen Desktop
 
-Windows x64 floating desktop assistant prototype. Select a provider in **Desk → Provider settings**, enter its API key, and describe a task in the floating bar. Review every proposed desktop action.
+Windows x64 floating desktop assistant prototype. Select a provider in **… → Workspace → Provider settings**, enter its API key, and describe a task in the floating bar. Review every proposed desktop action.
 
 ## Floating assistant
 
-Lumen starts in a movable, always-on-top command bar. Use **Desk** to open the workspace and provider settings. Use **Mic** to record, then **Done** to transcribe a command for review. Recordings stop automatically after 30 seconds. The microphone is closed after recording.
+Lumen starts in a movable, always-on-top command bar. Use the **…** menu to open the workspace and provider settings. Press Enter or use the arrow to run a typed task. Use the microphone to record, then the check mark to transcribe a command for review. Recordings stop automatically after 30 seconds. The microphone is closed after recording.
 
 The waveform indicates listening or working. Click proposals display a target marker before approval. Use **Stop**, Ctrl+Alt+F12, or press Esc twice quickly to stop a task. Moving the pointer while Lumen waits for a model response also stops the task. Ctrl+Alt+Space brings the floating bar forward when the global shortcut is available.
 
