@@ -1,6 +1,16 @@
 # Lumen Desktop
 
-Windows x64 desktop assistant prototype. Select a provider in **Provider settings**, enter its API key, and describe a task. Review every proposed desktop action.
+Windows x64 floating desktop assistant prototype. Select a provider in **Desk → Provider settings**, enter its API key, and describe a task in the floating bar. Review every proposed desktop action.
+
+## Floating assistant
+
+Lumen starts in a movable, always-on-top command bar. Use **Desk** to open the workspace and provider settings. Use **Mic** to record, then **Done** to transcribe a command for review. Recordings stop automatically after 30 seconds. The microphone is closed after recording.
+
+The waveform indicates listening or working. Click proposals display a target marker before approval. Use **Stop**, Ctrl+Alt+F12, or press Esc twice quickly to stop a task. Moving the pointer while Lumen waits for a model response also stops the task. Ctrl+Alt+Space brings the floating bar forward when the global shortcut is available.
+
+Voice recordings are sent to the selected provider after a consent prompt. OpenRouter Free chat uses a separately priced Whisper transcription endpoint for voice. Gemini and Groq may offer eligible free quotas. Check billing and privacy settings first.
+
+The prototype takes a screenshot for each planning step. It does not stream continuous screen video or live speech. Action approval is required, and an already submitted model request may continue at the provider after a local stop.
 
 ## Providers
 
@@ -19,7 +29,7 @@ Free tiers can have tight rate limits, change over time, and have different data
 
 Download `Lumen.exe` from the release and open it on Windows with .NET Framework 4.8. The executable is unsigned, so Windows may show a SmartScreen warning. Review the source before running it.
 
-Screenshots of the primary display are sent to the selected provider during planning. OpenRouter may route them to an upstream model provider. Close sensitive windows first. The Windows voice typing button uses the operating system's voice typing feature and may require setup in Windows settings.
+Screenshots of the primary display are sent to the selected provider during planning. OpenRouter may route them to an upstream model provider. Close sensitive windows first. Voice recording requires Windows microphone access.
 
 Supported actions include primary-display clicks, text entry, selected shortcuts and opening Notepad, Calculator or Paint. Stop with the button or Ctrl+Alt+F12. Tasks are limited to 15 actions. Screen contents can change between approval and execution.
 

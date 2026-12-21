@@ -59,13 +59,34 @@ class Lumen {
       }
       return;
     }
-    Application.Run(new Window());
+    if(args.Length==2&&args[0]=="--preview-floating"){
+      using(var window=new FloatingAssistant()){
+        window.Show();Application.DoEvents();
+        using(var bitmap=new Bitmap(window.ClientSize.Width,window.ClientSize.Height)){
+          window.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(args[1],ImageFormat.Png);
+        }
+        window.Close();
+      }
+      return;
+    }
+    Application.Run(new Window(!(args.Length>0&&args[0]=="--workspace")));
   }
   class Window:Form {
     TextBox task=new TextBox(), key=new TextBox(), log=new TextBox();
     Label keyLabel;
     string provider="OpenRouter Free",model="openrouter/free";
     Button run,stop; Label status;
+    FloatingAssistant floating;
+    readonly VoiceInput voiceInput=new VoiceInput();
+    readonly System.Windows.Forms.Timer pulse=new System.Windows.Forms.Timer();
+    bool startFloating,floatingMode,transcribing,escapeDown;
+    bool watchMouse;
+    Point mouseAnchor;
+    int voiceVersion,recordTicks;
+    string voiceConsent="";
+    DateTime lastEscape=DateTime.MinValue;
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     volatile int generation=0;
     bool busy=false;
     Color bg=Color.FromArgb(15,19,31),panel=Color.FromArgb(25,32,48),accent=Color.FromArgb(156,178,255);
@@ -76,6 +97,7 @@ class Lumen {
     protected override void OnShown(EventArgs e){
       base.OnShown(e);
       try{int dark=1,corner=2;DwmSetWindowAttribute(Handle,20,ref dark,4);DwmSetWindowAttribute(Handle,33,ref corner,4);}catch{}
+      if(startFloating){startFloating=false;BeginInvoke(new Action(ActivateFloating));}
     }
     static void Wave(System.Drawing.Graphics g,Rectangle r,Color color){
       g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -104,7 +126,8 @@ class Lumen {
       };
       c.Resize+=delegate{resize();};resize();
     }
-    public Window(){
+    public Window(bool floatOnStart=false){
+      startFloating=floatOnStart;
       Text="Lumen Desktop";Size=new Size(990,735);MinimumSize=new Size(820,650);StartPosition=FormStartPosition.CenterScreen;
       BackColor=bg;ForeColor=Color.White;Font=new Font("Segoe UI",10);
       var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,BackColor=bg,Margin=Padding.Empty,Padding=Padding.Empty};
@@ -127,7 +150,9 @@ class Lumen {
       var selected=LabelText("   Workspace",11,accent,FontStyle.Bold);selected.BackColor=Color.FromArgb(39,49,76);Round(selected,8);sidebar.Controls.Add(selected,0,2);
       var settings=Button("Provider settings",panel,Color.White);settings.Dock=DockStyle.Fill;settings.Margin=new Padding(0,4,0,0);sidebar.Controls.Add(settings,0,3);
       settings.Click+=delegate{ChooseProvider();};
-      sidebar.Controls.Add(LabelText("Control stays with you\nCtrl + Alt + F12 to stop",9,muted,FontStyle.Regular),0,5);
+      var floatButton=Button("Float assistant",panel,Color.White);floatButton.Dock=DockStyle.Top;sidebar.Controls.Add(floatButton,0,4);
+      floatButton.Click+=delegate{ActivateFloating();};
+      sidebar.Controls.Add(LabelText("Ctrl + Alt + Space to float\nCtrl + Alt + F12 to stop",9,muted,FontStyle.Regular),0,5);
       var main=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=bg,Padding=new Padding(30,23,30,24),ColumnCount=1,RowCount=8,Margin=Padding.Empty};
       main.RowStyles.Add(new RowStyle(SizeType.Absolute,36));main.RowStyles.Add(new RowStyle(SizeType.Absolute,91));
       main.RowStyles.Add(new RowStyle(SizeType.Absolute,65));main.RowStyles.Add(new RowStyle(SizeType.Absolute,29));
@@ -162,15 +187,95 @@ class Lumen {
       Round(composer,12);main.Controls.Add(composer,0,4);
       var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Padding=new Padding(0,8,0,0)};
       run=Button("Run task",accent,bg);stop=Button("Stop",panel,Color.Salmon);
-      var voice=Button("Voice typing",panel,Color.White);
+      var voice=Button("Record / finish",panel,Color.White);
       bar.Controls.Add(run);bar.Controls.Add(voice);bar.Controls.Add(stop);main.Controls.Add(bar,0,5);
-      run.Click+=delegate{StartTask();};stop.Click+=delegate{StopTask();};voice.Click+=delegate{task.Focus();WinVoice();};
+      run.Click+=delegate{StartTask();};stop.Click+=delegate{StopTask();};voice.Click+=delegate{ToggleVoice();};
       main.Controls.Add(LabelText("Session activity",13,Color.White,FontStyle.Bold),0,6);
       var activity=new Panel{Dock=DockStyle.Fill,BackColor=panel,Padding=new Padding(12)};
       log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=panel;log.ForeColor=muted;log.BorderStyle=BorderStyle.None;
       activity.Controls.Add(log);Round(activity,12);main.Controls.Add(activity,0,7);
       Log("Ready. Select a provider and enter its API key to begin.");
       Log("Screenshots go to your selected provider.");
+      pulse.Interval=50;pulse.Tick+=delegate{
+        Point cursor;
+        if(busy&&watchMouse&&GetCursorPos(out cursor)&&
+           (Math.Abs(cursor.X-mouseAnchor.X)>8||Math.Abs(cursor.Y-mouseAnchor.Y)>8)){
+          StopTask();return;
+        }
+        bool down=(GetAsyncKeyState(27)&0x8000)!=0;
+        if((busy||voiceInput.Recording||transcribing)&&down&&!escapeDown){
+          if((DateTime.UtcNow-lastEscape).TotalMilliseconds<600){StopTask();lastEscape=DateTime.MinValue;}
+          else lastEscape=DateTime.UtcNow;
+        }
+        escapeDown=down;
+        if(voiceInput.Recording&&++recordTicks>=600)FinishVoice();
+      };
+      pulse.Start();
+      FormClosed+=delegate{voiceVersion++;voiceInput.Dispose();pulse.Stop();pulse.Dispose();if(floating!=null&&!floating.IsDisposed)floating.Dispose();};
+    }
+    void EnsureFloating(){
+      if(floating!=null&&!floating.IsDisposed)return;
+      floating=new FloatingAssistant();
+      floating.RunTask+=delegate(string command){
+        task.Text=command;
+        if(String.IsNullOrWhiteSpace(key.Text)){ShowWorkspace();Log("Enter your provider API key before running a task.");return;}
+        StartTask();
+      };
+      floating.StopTask+=StopTask;
+      floating.OpenWorkspace+=ShowWorkspace;
+      floating.ToggleMic+=ToggleVoice;
+      floating.FormClosed+=delegate{if(!IsDisposed)Close();};
+    }
+    void ActivateFloating(){
+      EnsureFloating();
+      if(floatingMode){floating.Show();floating.Activate();floating.Input.Focus();return;}
+      floating.Input.Text=task.Text;floatingMode=true;Hide();
+      floating.SetState(transcribing?"Transcribing":busy?"Working":voiceInput.Recording?"Listening":"Ready",voiceInput.Recording,busy||transcribing);floating.Show();
+    }
+    void ShowWorkspace(){
+      if(floating!=null&&!floating.IsDisposed){task.Text=floating.Input.Text;floating.Hide();}
+      floatingMode=false;Show();Activate();
+    }
+    void HideSurfaces(){Hide();if(floating!=null&&!floating.IsDisposed)floating.Hide();}
+    void Present(){
+      if(floatingMode){EnsureFloating();floating.SetState(busy?"Working":"Ready",voiceInput.Recording,busy);floating.Show();}
+      else {Show();Activate();}
+    }
+    IWin32Window DialogOwner(){return floatingMode&&floating!=null?(IWin32Window)floating:this;}
+    void ToggleVoice(){
+      if(voiceInput.Recording){FinishVoice();return;}
+      if(transcribing)return;
+      if(String.IsNullOrWhiteSpace(key.Text)){ShowWorkspace();Log("Enter a provider API key before recording.");return;}
+      if(busy)StopTask();
+      string disclosure="Record up to 30 seconds and send audio to "+provider+" for transcription? This may incur API charges.";
+      if(provider=="OpenRouter Free")disclosure="Record up to 30 seconds and send audio to OpenRouter's paid Whisper transcription service? Free chat routing does not cover audio. Use Gemini or Groq if you prefer their eligible free tiers.";
+      if(voiceConsent!=provider){
+        if(MessageBox.Show(DialogOwner(),disclosure,"Voice input",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
+        voiceConsent=provider;
+      }
+      try{voiceInput.Start();recordTicks=0;EnsureFloating();if(floatingMode)floating.SetState("Listening",true,false);status.Text="Listening";}
+      catch(Exception ex){Log(ex.Message);ShowWorkspace();}
+    }
+    void FinishVoice(){
+      if(!voiceInput.Recording)return;
+      byte[] wav;
+      try{wav=voiceInput.Finish();}
+      catch(Exception ex){Log(ex.Message);ShowWorkspace();return;}
+      transcribing=true;int version=++voiceVersion;string p=provider,k=key.Text;
+      if(floatingMode)floating.SetState("Transcribing",false,true);
+      var thread=new Thread(delegate(){
+        try{
+          string transcript=VoiceInput.Transcribe(p,k,wav);
+          UI(delegate{
+            if(version!=voiceVersion)return;
+            transcribing=false;task.Text=transcript;
+            if(floatingMode){floating.Input.Text=transcript;floating.SetState("Review voice command",false,false);floating.Show();floating.Activate();floating.Input.Focus();}
+            else {status.Text="Review voice command";task.Focus();}
+            Log("Voice command ready for review.");
+          });
+        }catch(Exception ex){UI(delegate{if(version!=voiceVersion)return;transcribing=false;Log(ex.Message);Present();MessageBox.Show(DialogOwner(),ex.Message,"Voice input failed",MessageBoxButtons.OK,MessageBoxIcon.Warning);});}
+        finally{Array.Clear(wav,0,wav.Length);}
+      });thread.IsBackground=true;thread.Start();
     }
     Button Button(string text,Color back,Color fore){
       var b=new Button{Text=text,AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=back,ForeColor=fore,Padding=new Padding(10,0,10,0),Margin=new Padding(0,2,8,0),Cursor=Cursors.Hand};
@@ -200,17 +305,26 @@ class Lumen {
     }
     void Log(string s){log.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+s+Environment.NewLine);}
     void UI(Action a){if(IsDisposed)return;try{Invoke(a);}catch(InvalidOperationException){}}
-    protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);RegisterHotKey(Handle,1,3,123);}
-    protected override void OnHandleDestroyed(EventArgs e){UnregisterHotKey(Handle,1);base.OnHandleDestroyed(e);}
-    protected override void WndProc(ref Message m){if(m.Msg==0x312&&m.WParam.ToInt32()==1)StopTask();base.WndProc(ref m);}
-    void StopTask(){generation++;busy=false;run.Enabled=true;status.Text="Stopped";Log("Task stopped.");Show();Activate();}
+    protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);RegisterHotKey(Handle,1,3,123);RegisterHotKey(Handle,2,3,32);}
+    protected override void OnHandleDestroyed(EventArgs e){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);base.OnHandleDestroyed(e);}
+    protected override void WndProc(ref Message m){
+      if(m.Msg==0x312&&m.WParam.ToInt32()==1)StopTask();
+      if(m.Msg==0x312&&m.WParam.ToInt32()==2)ActivateFloating();
+      base.WndProc(ref m);
+    }
+    void StopTask(){
+      generation++;voiceVersion++;busy=false;transcribing=false;watchMouse=false;voiceInput.Dispose();
+      run.Enabled=true;status.Text="Stopped";Log("Task stopped.");Present();
+      if(floatingMode)floating.SetState("Stopped",false,false);
+    }
     void StartTask(){
-      if(busy)return;
+      if(busy||transcribing||voiceInput.Recording)return;
       string k=key.Text,t=task.Text;
       if(String.IsNullOrWhiteSpace(k)||String.IsNullOrWhiteSpace(t)){Log("Enter an API key and task first.");return;}
       if(!ProviderClient.ValidModel(provider,model)){Log("Invalid provider model.");return;}
-      if(MessageBox.Show(this,"Send screenshots of your primary display to "+provider+" for this task? Close sensitive windows first.","Screen access",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
+      if(MessageBox.Show(DialogOwner(),"Send screenshots of your primary display to "+provider+" for this task? Close sensitive windows first.","Screen access",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
       busy=true;run.Enabled=false;status.Text="Task in progress";int id=++generation;
+      if(floatingMode)floating.SetState("Working",false,true);
       Log("Started: "+t);
       string p=provider,m=model;
       var worker=new Thread(delegate(){Work(id,k,t,p,m);});worker.IsBackground=true;worker.SetApartmentState(ApartmentState.STA);worker.Start();
@@ -219,24 +333,41 @@ class Lumen {
       var history=new List<object>();
       try{
         for(int step=0;step<15&&id==generation;step++){
-          UI(delegate{Hide();});Thread.Sleep(450);
+          UI(delegate{HideSurfaces();});Thread.Sleep(450);
+          if(id!=generation)break;
           string image=Screenshot();
+          UI(delegate{if(id==generation){Present();GetCursorPos(out mouseAnchor);watchMouse=true;}});
           Dictionary<string,object> a=ProviderClient.Plan(p,m,k,t,image,history);
-          UI(delegate{Show();Activate();});
+          UI(delegate{if(id==generation){watchMouse=false;Present();}});
           if(id!=generation)break;
           if(!Valid(a))throw new Exception("Model returned an unsupported action.");
           string kind=Convert.ToString(a["action"]);
           UI(delegate{Log(a.ContainsKey("reason")?Convert.ToString(a["reason"]):kind);});
           if(kind=="done")break;
           bool approved=false;
-          UI(delegate{approved=MessageBox.Show(this,json.Serialize(a),"Approve desktop action?",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes;});
+          UI(delegate{
+            ActionMarker marker=null;
+            try{
+              if(floatingMode)floating.SetState("Review "+kind,false,true);
+              if(kind=="click"){
+                Rectangle r=Screen.PrimaryScreen.Bounds;
+                var target=new Point(r.X+(int)(Convert.ToDouble(a["x"])*(r.Width-1)/1000),r.Y+(int)(Convert.ToDouble(a["y"])*(r.Height-1)/1000));
+                marker=new ActionMarker(target);marker.Show();
+              }
+              approved=MessageBox.Show(DialogOwner(),json.Serialize(a),"Approve desktop action?",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes;
+            }finally{if(marker!=null)marker.Dispose();}
+          });
           if(!approved||id!=generation)break;
-          UI(delegate{Hide();});Thread.Sleep(400);
+          UI(delegate{HideSurfaces();});Thread.Sleep(400);
           if(id!=generation)break;
           Act(a);history.Add(a);
         }
-      }catch(Exception ex){UI(delegate{if(id==generation)Log(ex.Message);});}
-      finally{UI(delegate{if(id==generation){busy=false;run.Enabled=true;status.Text="Ready for a task";Show();Activate();Log("Task ended.");}});}
+      }catch(Exception ex){UI(delegate{
+        if(id!=generation)return;
+        Log(ex.Message);Present();
+        MessageBox.Show(DialogOwner(),ex.Message,"Task failed",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+      });}
+      finally{UI(delegate{if(id==generation){watchMouse=false;busy=false;run.Enabled=true;status.Text="Ready for a task";Present();Log("Task ended.");}});}
     }
   }
   static string Screenshot(){
