@@ -4,13 +4,25 @@ Windows x64 floating desktop assistant prototype. Select a provider in **… →
 
 ## Floating assistant
 
-Lumen starts in a movable, always-on-top command bar. Use the **…** menu to open the workspace and provider settings. Press Enter or use the arrow to run a typed task. Use the microphone to record, then the check mark to transcribe a command for review. Recordings stop automatically after 30 seconds. The microphone is closed after recording.
+Lumen starts in a movable, always-on-top command bar. Use **… → Workspace → Provider settings** to configure a provider. Press Enter or use the arrow to run a typed task.
+
+## Gemini Live
+
+Select Gemini, enter a Google AI Studio API key, then choose **… → Start Gemini Live** or click the microphone. Confirm the screen and microphone disclosure to begin. Live mode uses `gemini-live-1` and streams microphone PCM and primary-display JPEG frames to Google. Spoken replies play through the default output device. Use headphones to reduce feedback.
+
+Speak to interrupt a reply. Click the microphone to mute or unmute, use the stop icon or Ctrl+Alt+F12 to end the session, and choose **… → Type a live command** to send text. The model can propose desktop actions for approval or highlight a target when asked for guidance. Screen frames pause during approval and guidance. Opening the workspace ends the live session.
+
+Live availability, quotas and charges depend on the Google project. The bar is excluded from capture using Windows display affinity. Live mode refuses to start if that setting fails. It uses turn-based Gemini Live with barge-in and does not use the separate Duplex Interactions API. Close sensitive windows before starting.
+
+## Command mode
+
+Other providers use the existing screenshot-per-step command mode. Their microphone button records up to 30 seconds for transcription and review. OpenRouter Free chat uses a separately priced Whisper transcription endpoint for voice.
 
 The waveform indicates listening or working. Click proposals display a target marker before approval. Use **Stop**, Ctrl+Alt+F12, or press Esc twice quickly to stop a task. Moving the pointer while Lumen waits for a model response also stops the task. Ctrl+Alt+Space brings the floating bar forward when the global shortcut is available.
 
-Voice recordings are sent to the selected provider after a consent prompt. OpenRouter Free chat uses a separately priced Whisper transcription endpoint for voice. Gemini and Groq may offer eligible free quotas. Check billing and privacy settings first.
+Voice and screen data are sent only after the relevant consent prompt. Gemini and Groq may offer eligible free quotas. Check billing and privacy settings first.
 
-The prototype takes a screenshot for each planning step. It does not stream continuous screen video or live speech. Action approval is required, and an already submitted model request may continue at the provider after a local stop.
+Action approval is required. An already submitted model request may continue at the provider after a local stop. Live capture is sampled at approximately one frame per second.
 
 ## Providers
 
@@ -35,7 +47,7 @@ Supported actions include primary-display clicks, text entry, selected shortcuts
 
 ## Build and test
 
-Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1` from this directory on 64-bit Windows with .NET Framework 4.x developer tools installed. The script compiles the app and runs offline validation and provider request/response tests.
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\Build.ps1` from this directory on 64-bit Windows with .NET Framework 4.x developer tools installed. The script compiles the app and runs offline validation, provider adapter and live protocol tests.
 
 Live provider calls require your own API key. Offline tests do not verify account access, model quality or live desktop actions.
 

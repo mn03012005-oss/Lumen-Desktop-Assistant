@@ -7,9 +7,12 @@ using System.Windows.Forms;
 sealed class FloatingAssistant:Form {
   public readonly TextBox Input=new TextBox();
   public Action<string> RunTask;
-  public Action StopTask,OpenWorkspace,ToggleMic;
+  public Action StopTask,OpenWorkspace,ToggleMic,ToggleLive;
   public bool Listening {get;private set;}
   public bool Working {get;private set;}
+  public bool Live {get;private set;}
+  bool typing;
+  ToolStripItem liveItem,typeItem;
   readonly Label state=new Label();
   readonly WaveControl wave=new WaveControl();
   readonly IconButton mic,send,more;
@@ -40,11 +43,13 @@ sealed class FloatingAssistant:Form {
     send=Make("Run","send",340,32,32);
     mic=Make("Record voice","mic",379,42,42);mic.Primary=true;
     more=Make("Options","more",432,32,32);
-    send.Click+=delegate{if(Working||Listening){if(StopTask!=null)StopTask();}else Submit();};
+    send.Click+=delegate{if(Live&&typing)Submit();else if(Working||Listening||Live){if(StopTask!=null)StopTask();}else Submit();};
     mic.Click+=delegate{if(ToggleMic!=null)ToggleMic();};
     more.Click+=delegate{menu.Show(more,new Point(0,more.Height));};
     menu.Renderer=new ToolStripProfessionalRenderer(new DarkColors());menu.BackColor=Surface;menu.ForeColor=Ink;
     var desk=menu.Items.Add("Workspace");desk.Click+=delegate{if(OpenWorkspace!=null)OpenWorkspace();};
+    liveItem=menu.Items.Add("Start Gemini Live");liveItem.Click+=delegate{if(ToggleLive!=null)ToggleLive();};
+    typeItem=menu.Items.Add("Type a live command");typeItem.Click+=delegate{if(Live){typing=true;Input.Visible=true;state.Visible=false;Input.Focus();send.Icon="send";send.Invalidate();}};
     var halt=menu.Items.Add("Stop task");halt.Click+=delegate{if(StopTask!=null)StopTask();};
     menu.Items.Add(new ToolStripSeparator());
     var exit=menu.Items.Add("Exit Lumen");exit.Click+=delegate{Application.Exit();};
@@ -59,8 +64,13 @@ sealed class FloatingAssistant:Form {
     Controls.Add(b);tips.SetToolTip(b,name);return b;
   }
   void Drag(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left){ReleaseCapture();SendMessage(Handle,0xA1,2,0);}}
-  void Submit(){if(!Working&&!Listening&&RunTask!=null)RunTask(Input.Text);}
+  void Submit(){
+    if(Live&&typing){
+      if(!String.IsNullOrWhiteSpace(Input.Text)&&RunTask!=null){RunTask(Input.Text);Input.Clear();typing=false;Input.Visible=false;state.Visible=true;send.Icon="stop";send.Invalidate();}
+    }else if(!Working&&!Listening&&RunTask!=null)RunTask(Input.Text);
+  }
   public void SetState(string text,bool listening,bool working){
+    Live=false;typing=false;liveItem.Text="Start Gemini Live";typeItem.Enabled=false;
     Listening=listening;Working=working;
     bool active=listening||working;
     Input.Visible=!active;state.Visible=active;
@@ -70,6 +80,15 @@ sealed class FloatingAssistant:Form {
     send.Icon=active?"stop":"send";send.AccessibleName=active?"Stop":"Run";
     tips.SetToolTip(send,send.AccessibleName);
     wave.Invalidate();send.Invalidate();mic.Invalidate();
+  }
+  public void SetLive(bool muted,string caption){
+    Live=true;Working=false;Listening=true;liveItem.Text="End live session";typeItem.Enabled=true;
+    wave.Active=true;wave.Listening=true;
+    if(!typing){Input.Visible=false;state.Visible=true;state.Text=String.IsNullOrWhiteSpace(caption)?(muted?"Microphone muted":"Listening"):caption;}
+    mic.Icon=muted?"mute":"mic";mic.AccessibleName=muted?"Unmute microphone":"Mute microphone";
+    send.Icon=typing?"send":"stop";send.AccessibleName=typing?"Send command":"End live session";
+    tips.SetToolTip(mic,mic.AccessibleName);tips.SetToolTip(send,send.AccessibleName);
+    wave.Invalidate();mic.Invalidate();send.Invalidate();
   }
   protected override void OnPaint(PaintEventArgs e){
     base.OnPaint(e);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
@@ -114,8 +133,10 @@ sealed class FloatingAssistant:Form {
         g.TranslateTransform(Width/2f,Height/2f);
         switch(Icon){
           case "mic":
+          case "mute":
             using(var path=Capsule(new Rectangle(-4,-10,8,13)))g.DrawPath(p,path);
-            g.DrawArc(p,-8,-5,16,13,0,180);g.DrawLine(p,0,8,0,11);g.DrawLine(p,-4,11,4,11);break;
+            g.DrawArc(p,-8,-5,16,13,0,180);g.DrawLine(p,0,8,0,11);g.DrawLine(p,-4,11,4,11);
+            if(Icon=="mute")g.DrawLine(p,-10,-10,10,10);break;
           case "check":g.DrawLines(p,new[]{new Point(-8,0),new Point(-2,6),new Point(9,-7)});break;
           case "stop":using(var b=new SolidBrush(ink))g.FillRectangle(b,-5,-5,10,10);break;
           case "more":using(var b=new SolidBrush(ink)){for(int x=-6;x<=6;x+=6)g.FillEllipse(b,x-1.5f,-1.5f,3,3);}break;

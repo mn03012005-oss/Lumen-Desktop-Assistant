@@ -43,8 +43,8 @@ class Lumen {
         var choices=(System.Collections.IList)sample["choices"];
         ok=ok&&Convert.ToString(((Dictionary<string,object>)choices[0])["message"]).Length>0;
       } catch {ok=false;}
-      ok=ok&&ProviderClient.Test();
-      File.WriteAllText(args.Length>1?args[1]:"lumen-test.txt",ok?"PASS: validation, JSON and four provider adapter checks":"FAIL");
+      ok=ok&&ProviderClient.Test()&&LiveSession.Test();
+      File.WriteAllText(args.Length>1?args[1]:"lumen-test.txt",ok?"PASS: validation, provider adapters and live protocol checks":"FAIL");
       Environment.ExitCode=ok?0:1;return;
     }
     ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072;
@@ -77,6 +77,10 @@ class Lumen {
     string provider="OpenRouter Free",model="openrouter/free";
     Button run,stop; Label status;
     FloatingAssistant floating;
+    LiveSession live;
+    ActionMarker guideMarker;
+    System.Windows.Forms.Timer guideTimer;
+    string liveCaption="";
     readonly VoiceInput voiceInput=new VoiceInput();
     readonly System.Windows.Forms.Timer pulse=new System.Windows.Forms.Timer();
     bool startFloating,floatingMode,transcribing,escapeDown;
@@ -87,6 +91,7 @@ class Lumen {
     DateTime lastEscape=DateTime.MinValue;
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowDisplayAffinity(IntPtr h,uint affinity);
     volatile int generation=0;
     bool busy=false;
     Color bg=Color.FromArgb(15,19,31),panel=Color.FromArgb(25,32,48),accent=Color.FromArgb(156,178,255);
@@ -203,7 +208,7 @@ class Lumen {
           StopTask();return;
         }
         bool down=(GetAsyncKeyState(27)&0x8000)!=0;
-        if((busy||voiceInput.Recording||transcribing)&&down&&!escapeDown){
+        if((busy||live!=null||voiceInput.Recording||transcribing)&&down&&!escapeDown){
           if((DateTime.UtcNow-lastEscape).TotalMilliseconds<600){StopTask();lastEscape=DateTime.MinValue;}
           else lastEscape=DateTime.UtcNow;
         }
@@ -211,12 +216,13 @@ class Lumen {
         if(voiceInput.Recording&&++recordTicks>=600)FinishVoice();
       };
       pulse.Start();
-      FormClosed+=delegate{voiceVersion++;voiceInput.Dispose();pulse.Stop();pulse.Dispose();if(floating!=null&&!floating.IsDisposed)floating.Dispose();};
+      FormClosed+=delegate{ClearGuide();voiceVersion++;if(live!=null){live.Dispose();live=null;}voiceInput.Dispose();pulse.Stop();pulse.Dispose();if(floating!=null&&!floating.IsDisposed)floating.Dispose();};
     }
     void EnsureFloating(){
       if(floating!=null&&!floating.IsDisposed)return;
       floating=new FloatingAssistant();
       floating.RunTask+=delegate(string command){
+        if(live!=null){live.Text(command);return;}
         task.Text=command;
         if(String.IsNullOrWhiteSpace(key.Text)){ShowWorkspace();Log("Enter your provider API key before running a task.");return;}
         StartTask();
@@ -224,6 +230,7 @@ class Lumen {
       floating.StopTask+=StopTask;
       floating.OpenWorkspace+=ShowWorkspace;
       floating.ToggleMic+=ToggleVoice;
+      floating.ToggleLive+=ToggleLiveSession;
       floating.FormClosed+=delegate{if(!IsDisposed)Close();};
     }
     void ActivateFloating(){
@@ -233,6 +240,7 @@ class Lumen {
       floating.SetState(transcribing?"Transcribing":busy?"Working":voiceInput.Recording?"Listening":"Ready",voiceInput.Recording,busy||transcribing);floating.Show();
     }
     void ShowWorkspace(){
+      if(live!=null)StopTask();
       if(floating!=null&&!floating.IsDisposed){task.Text=floating.Input.Text;floating.Hide();}
       floatingMode=false;Show();Activate();
     }
@@ -243,6 +251,10 @@ class Lumen {
     }
     IWin32Window DialogOwner(){return floatingMode&&floating!=null?(IWin32Window)floating:this;}
     void ToggleVoice(){
+      if(live!=null){
+        live.Muted=!live.Muted;floating.SetLive(live.Muted,live.Muted?"Microphone muted":"Listening");return;
+      }
+      if(provider=="Gemini"&&!busy&&!transcribing&&!voiceInput.Recording){ToggleLiveSession();return;}
       if(voiceInput.Recording){FinishVoice();return;}
       if(transcribing)return;
       if(String.IsNullOrWhiteSpace(key.Text)){ShowWorkspace();Log("Enter a provider API key before recording.");return;}
@@ -276,6 +288,83 @@ class Lumen {
         }catch(Exception ex){UI(delegate{if(version!=voiceVersion)return;transcribing=false;Log(ex.Message);Present();MessageBox.Show(DialogOwner(),ex.Message,"Voice input failed",MessageBoxButtons.OK,MessageBoxIcon.Warning);});}
         finally{Array.Clear(wav,0,wav.Length);}
       });thread.IsBackground=true;thread.Start();
+    }
+    void OnUI(Action action){
+      if(IsDisposed||!IsHandleCreated)return;
+      try{BeginInvoke(action);}catch(InvalidOperationException){}
+    }
+    void ToggleLiveSession(){
+      if(live!=null){StopTask();return;}
+      if(busy||voiceInput.Recording||transcribing){Log("Stop the current task first.");return;}
+      if(provider!="Gemini"||String.IsNullOrWhiteSpace(key.Text)){
+        ShowWorkspace();Log("Choose Gemini and enter its API key to start a live session.");
+        MessageBox.Show(this,"Choose Gemini in Provider settings and enter your API key, then open Live from the floating menu.","Gemini Live");
+        return;
+      }
+      if(MessageBox.Show(DialogOwner(),"Start a live Gemini session? Your microphone and primary display will be streamed to Google until you stop. API charges may apply. Close sensitive windows first.","Start live session",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
+      ActivateFloating();
+      if(!SetWindowDisplayAffinity(floating.Handle,0x11)){
+        MessageBox.Show(floating,"This Windows session cannot exclude the floating bar from screen capture. Live mode was not started.","Capture unavailable");return;
+      }
+      var session=new LiveSession();live=session;liveCaption="";floating.SetLive(false,"Connecting…");
+      session.Status+=delegate(string s){OnUI(delegate{if(live==session){liveCaption="";floating.SetLive(session.Muted,s);}});};
+      session.Caption+=delegate(string s){OnUI(delegate{
+        if(live!=session)return;
+        liveCaption+=s;if(liveCaption.Length>80)liveCaption=liveCaption.Substring(liveCaption.Length-80);
+        floating.SetLive(session.Muted,liveCaption);
+      });};
+      session.Failed+=delegate(string s){OnUI(delegate{
+        if(live!=session)return;StopTask();MessageBox.Show(DialogOwner(),s,"Live session ended",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+      });};
+      session.Proposed+=delegate(string id,Dictionary<string,object> a){OnUI(delegate{ReviewLive(session,id,a);});};
+      session.Start(key.Text);Log("Gemini Live session started.");
+    }
+    void ReviewLive(LiveSession session,string id,Dictionary<string,object> a){
+      if(live!=session||session.IsCancelled(id))return;
+      if(a.ContainsKey("action")&&Convert.ToString(a["action"])=="guide"){
+        var target=new Dictionary<string,object>(a);target["action"]="click";
+        if(!Valid(target)){session.Respond(id,"Invalid guide target.");return;}
+        ClearGuide();session.PauseFrames=true;
+        Rectangle r=Screen.PrimaryScreen.Bounds;
+        guideMarker=new ActionMarker(new Point(r.X+(int)(Convert.ToDouble(a["x"])*(r.Width-1)/1000),r.Y+(int)(Convert.ToDouble(a["y"])*(r.Height-1)/1000)));
+        guideMarker.Show();
+        floating.SetLive(session.Muted,a.ContainsKey("reason")?"Guide: "+Convert.ToString(a["reason"]):"Target highlighted");
+        guideTimer=new System.Windows.Forms.Timer{Interval=5000};
+        guideTimer.Tick+=delegate{
+          ClearGuide();
+          if(live==session){session.PauseFrames=false;if(!session.IsCancelled(id))session.Respond(id,"Target highlighted without clicking.");floating.SetLive(session.Muted,"Listening");}
+        };guideTimer.Start();return;
+      }
+      if(!Valid(a)){session.Respond(id,"Unsupported action.");return;}
+      string kind=Convert.ToString(a["action"]);
+      if(kind=="done"){session.Respond(id,"Task marked complete.");return;}
+      session.PauseFrames=true;
+      ActionMarker marker=null;
+      bool approved=false;
+      try{
+        floating.SetLive(session.Muted,"Review "+kind);
+        if(kind=="click"){
+          Rectangle r=Screen.PrimaryScreen.Bounds;
+          marker=new ActionMarker(new Point(r.X+(int)(Convert.ToDouble(a["x"])*(r.Width-1)/1000),r.Y+(int)(Convert.ToDouble(a["y"])*(r.Height-1)/1000)));
+          marker.Show();
+        }
+        approved=MessageBox.Show(floating,json.Serialize(a),"Approve live action?",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes;
+      }finally{if(marker!=null)marker.Dispose();}
+      if(live!=session)return;
+      if(!approved||session.IsCancelled(id)){session.Respond(id,"Action declined or cancelled.");session.PauseFrames=false;return;}
+      floating.Hide();
+      var delay=new System.Windows.Forms.Timer{Interval=350};
+      delay.Tick+=delegate{
+        delay.Stop();delay.Dispose();
+        if(live!=session||session.IsCancelled(id)){if(live==session){floating.Show();session.PauseFrames=false;}return;}
+        try{Act(a);session.Respond(id,"Action performed.");}
+        catch(Exception){session.Respond(id,"Action failed.");}
+        finally{if(live==session){floating.Show();session.PauseFrames=false;floating.SetLive(session.Muted,"Listening");}}
+      };delay.Start();
+    }
+    void ClearGuide(){
+      if(guideTimer!=null){guideTimer.Stop();guideTimer.Dispose();guideTimer=null;}
+      if(guideMarker!=null){guideMarker.Dispose();guideMarker=null;}
     }
     Button Button(string text,Color back,Color fore){
       var b=new Button{Text=text,AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=back,ForeColor=fore,Padding=new Padding(10,0,10,0),Margin=new Padding(0,2,8,0),Cursor=Cursors.Hand};
@@ -313,12 +402,14 @@ class Lumen {
       base.WndProc(ref m);
     }
     void StopTask(){
+      ClearGuide();
+      if(live!=null){var session=live;live=null;session.Dispose();liveCaption="";if(floating!=null)SetWindowDisplayAffinity(floating.Handle,0);}
       generation++;voiceVersion++;busy=false;transcribing=false;watchMouse=false;voiceInput.Dispose();
       run.Enabled=true;status.Text="Stopped";Log("Task stopped.");Present();
       if(floatingMode)floating.SetState("Stopped",false,false);
     }
     void StartTask(){
-      if(busy||transcribing||voiceInput.Recording)return;
+      if(busy||live!=null||transcribing||voiceInput.Recording)return;
       string k=key.Text,t=task.Text;
       if(String.IsNullOrWhiteSpace(k)||String.IsNullOrWhiteSpace(t)){Log("Enter an API key and task first.");return;}
       if(!ProviderClient.ValidModel(provider,model)){Log("Invalid provider model.");return;}
