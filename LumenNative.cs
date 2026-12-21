@@ -49,6 +49,16 @@ class Lumen {
     }
     ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072;
     Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+    if(args.Length==2&&args[0]=="--preview"){
+      using(var window=new Window()){
+        window.Show();Application.DoEvents();
+        using(var bitmap=new Bitmap(window.ClientSize.Width,window.ClientSize.Height)){
+          window.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(args[1],ImageFormat.Png);
+        }
+        window.Close();
+      }
+      return;
+    }
     Application.Run(new Window());
   }
   class Window:Form {
@@ -58,49 +68,114 @@ class Lumen {
     Button run,stop; Label status;
     volatile int generation=0;
     bool busy=false;
-    Color bg=Color.FromArgb(16,23,31),panel=Color.FromArgb(25,38,48),accent=Color.FromArgb(129,228,195);
+    Color bg=Color.FromArgb(15,19,31),panel=Color.FromArgb(25,32,48),accent=Color.FromArgb(156,178,255);
+    Color rail=Color.FromArgb(19,24,38),muted=Color.FromArgb(161,174,196),line=Color.FromArgb(47,58,80);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mod,uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
-    public Window(){
-      Text="Lumen Desktop";Size=new Size(850,680);MinimumSize=new Size(680,550);StartPosition=FormStartPosition.CenterScreen;
-      BackColor=bg;ForeColor=Color.White;Font=new Font("Segoe UI",10);
-      var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(28),ColumnCount=1,RowCount=9,BackColor=bg};
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,52));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,54));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,30));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,65));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,30));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,105));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute,35));
-      layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-      Controls.Add(layout);
-      var title=new Label{Text="Lumen  /  Desktop assistant",Font=new Font("Segoe UI",22,FontStyle.Bold),ForeColor=accent,Dock=DockStyle.Fill};
-      layout.Controls.Add(title,0,0);
-      status=new Label{Text="Ready for a task  •  Primary display  •  Approval required",ForeColor=Color.Silver,Dock=DockStyle.Fill};
-      layout.Controls.Add(status,0,1);
-      keyLabel=new Label{Text=provider+" API key  ·  kept in memory for this session",Dock=DockStyle.Fill};
-      layout.Controls.Add(keyLabel,0,2);
-      key.UseSystemPasswordChar=true;key.Dock=DockStyle.Top;key.BackColor=panel;key.ForeColor=Color.White;key.BorderStyle=BorderStyle.FixedSingle;
-      layout.Controls.Add(key,0,3);
-      layout.Controls.Add(new Label{Text="Your task",Dock=DockStyle.Fill},0,4);
-      task.Multiline=true;task.Dock=DockStyle.Fill;task.BackColor=panel;task.ForeColor=Color.White;task.MaxLength=4000;
-      layout.Controls.Add(task,0,5);
-      var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
-      run=Button("Run task",accent,bg);stop=Button("Stop",panel,Color.Salmon);
-      var voice=Button("Windows voice typing",panel,Color.White);
-      var settings=Button("Provider settings",panel,Color.White);
-      bar.Controls.Add(run);bar.Controls.Add(voice);bar.Controls.Add(stop);bar.Controls.Add(settings);layout.Controls.Add(bar,0,6);
-      settings.Click+=delegate{ChooseProvider();};
-      run.Click+=delegate{StartTask();};stop.Click+=delegate{StopTask();};
-      voice.Click+=delegate{task.Focus(); WinVoice();};
-      layout.Controls.Add(new Label{Text="Session activity",Dock=DockStyle.Fill,ForeColor=accent},0,7);
-      log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=panel;log.ForeColor=Color.Silver;
-      layout.Controls.Add(log,0,8);
-      Log("Default: OpenRouter Free. Enter a key and task. Screenshots go to the selected provider.");
-      Log("Stop shortcut: Ctrl+Alt+F12.");
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int attr,ref int value,int size);
+    protected override void OnShown(EventArgs e){
+      base.OnShown(e);
+      try{int dark=1,corner=2;DwmSetWindowAttribute(Handle,20,ref dark,4);DwmSetWindowAttribute(Handle,33,ref corner,4);}catch{}
     }
-    Button Button(string text,Color back,Color fore){return new Button{Text=text,AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=back,ForeColor=fore,Padding=new Padding(9,0,9,0),Margin=new Padding(0,2,8,0)};}
+    static void Wave(System.Drawing.Graphics g,Rectangle r,Color color){
+      g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+      using(var pen=new Pen(color,2)){
+        float[] heights={5,12,22,12,32,44,25,13,7};
+        float step=r.Width/11f;
+        for(int i=0;i<heights.Length;i++){
+          float x=r.Left+(i+1)*step,cy=r.Top+r.Height/2f,h=heights[i]*r.Height/50f;
+          g.DrawLine(pen,x,cy-h/2,x,cy+h/2);
+        }
+      }
+    }
+    static Label LabelText(string text,float size,Color color,FontStyle style){
+      return new Label{Text=text,Font=new Font("Segoe UI",size,style),ForeColor=color,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
+    }
+    static void Round(Control c,int radius){
+      Action resize=delegate{
+        if(c.Width<2||c.Height<2)return;
+        int d=radius*2;
+        using(var path=new System.Drawing.Drawing2D.GraphicsPath()){
+          var r=new Rectangle(0,0,c.Width-1,c.Height-1);
+          path.AddArc(r.Left,r.Top,d,d,180,90);path.AddArc(r.Right-d,r.Top,d,d,270,90);
+          path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);path.AddArc(r.Left,r.Bottom-d,d,d,90,90);path.CloseFigure();
+          var old=c.Region;c.Region=new Region(path);if(old!=null)old.Dispose();
+        }
+      };
+      c.Resize+=delegate{resize();};resize();
+    }
+    public Window(){
+      Text="Lumen Desktop";Size=new Size(990,735);MinimumSize=new Size(820,650);StartPosition=FormStartPosition.CenterScreen;
+      BackColor=bg;ForeColor=Color.White;Font=new Font("Segoe UI",10);
+      var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,BackColor=bg,Margin=Padding.Empty,Padding=Padding.Empty};
+      root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,205));root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
+      var sidebar=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=rail,Padding=new Padding(18,24,18,18),ColumnCount=1,RowCount=6,Margin=Padding.Empty};
+      sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,78));sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+      sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,48));sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
+      sidebar.RowStyles.Add(new RowStyle(SizeType.Percent,100));sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,68));root.Controls.Add(sidebar,0,0);
+      var brand=new Panel{Dock=DockStyle.Fill};
+      var emblem=new Panel{Size=new Size(40,40),Location=new Point(0,17)};
+      emblem.Paint+=delegate(object sender,PaintEventArgs e){
+        e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using(var brush=new SolidBrush(Color.FromArgb(63,78,125)))e.Graphics.FillEllipse(brush,1,1,37,37);
+        Wave(e.Graphics,new Rectangle(5,6,30,28),accent);
+      };
+      brand.Controls.Add(emblem);
+      brand.Controls.Add(new Label{Text="Lumen",Font=new Font("Segoe UI",21,FontStyle.Bold),ForeColor=Color.White,AutoSize=true,Location=new Point(47,18)});
+      sidebar.Controls.Add(brand,0,0);
+      sidebar.Controls.Add(LabelText("Desktop assistant",10,muted,FontStyle.Regular),0,1);
+      var selected=LabelText("   Workspace",11,accent,FontStyle.Bold);selected.BackColor=Color.FromArgb(39,49,76);Round(selected,8);sidebar.Controls.Add(selected,0,2);
+      var settings=Button("Provider settings",panel,Color.White);settings.Dock=DockStyle.Fill;settings.Margin=new Padding(0,4,0,0);sidebar.Controls.Add(settings,0,3);
+      settings.Click+=delegate{ChooseProvider();};
+      sidebar.Controls.Add(LabelText("Control stays with you\nCtrl + Alt + F12 to stop",9,muted,FontStyle.Regular),0,5);
+      var main=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=bg,Padding=new Padding(30,23,30,24),ColumnCount=1,RowCount=8,Margin=Padding.Empty};
+      main.RowStyles.Add(new RowStyle(SizeType.Absolute,36));main.RowStyles.Add(new RowStyle(SizeType.Absolute,91));
+      main.RowStyles.Add(new RowStyle(SizeType.Absolute,65));main.RowStyles.Add(new RowStyle(SizeType.Absolute,29));
+      main.RowStyles.Add(new RowStyle(SizeType.Absolute,124));main.RowStyles.Add(new RowStyle(SizeType.Absolute,55));
+      main.RowStyles.Add(new RowStyle(SizeType.Absolute,41));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.Controls.Add(main,1,0);
+      status=LabelText("Ready for a task",10,accent,FontStyle.Bold);main.Controls.Add(status,0,0);
+      var hero=new Panel{Dock=DockStyle.Fill};
+      var signal=new Panel{Size=new Size(100,64),Anchor=AnchorStyles.Top|AnchorStyles.Right};
+      signal.Location=new Point(Math.Max(0,hero.ClientSize.Width-100),5);
+      hero.Resize+=delegate{signal.Left=Math.Max(0,hero.ClientSize.Width-100);signal.Visible=hero.ClientSize.Width>=590;};
+      signal.Paint+=delegate(object sender,PaintEventArgs e){Wave(e.Graphics,signal.ClientRectangle,Color.FromArgb(105,130,218));};
+      hero.Controls.Add(signal);
+      hero.Controls.Add(new Label{Text="What should we do?",Font=new Font("Segoe UI",27,FontStyle.Bold),ForeColor=Color.White,Location=new Point(0,0),AutoSize=true});
+      hero.Controls.Add(new Label{Text="Describe a task. Review each action before Lumen runs it.",Font=new Font("Segoe UI",10),ForeColor=muted,Location=new Point(2,52),AutoSize=true});main.Controls.Add(hero,0,1);
+      var keyArea=new Panel{Dock=DockStyle.Fill};
+      keyLabel=new Label{Text=provider+" API key  ·  session only",ForeColor=muted,Location=new Point(0,0),AutoSize=true};
+      key.UseSystemPasswordChar=true;key.BackColor=panel;key.ForeColor=Color.White;key.BorderStyle=BorderStyle.FixedSingle;
+      key.SetBounds(0,24,400,26);key.Anchor=AnchorStyles.Left|AnchorStyles.Top|AnchorStyles.Right;
+      keyArea.Controls.Add(keyLabel);keyArea.Controls.Add(key);keyArea.Resize+=delegate{key.Width=Math.Max(100,keyArea.ClientSize.Width);};main.Controls.Add(keyArea,0,2);
+      var taskHeading=new Panel{Dock=DockStyle.Fill};
+      taskHeading.Controls.Add(LabelText("Task",11,Color.White,FontStyle.Bold));
+      var example=new Button{Text="Try an example",FlatStyle=FlatStyle.Flat,ForeColor=accent,BackColor=bg,Dock=DockStyle.Right,Width=112,Cursor=Cursors.Hand,TabStop=true};
+      example.FlatAppearance.BorderSize=0;
+      example.Click+=delegate{task.Text="Open Notepad and type a short meeting agenda.";task.Focus();task.SelectionStart=task.TextLength;};
+      taskHeading.Controls.Add(example);main.Controls.Add(taskHeading,0,3);
+      var composer=new Panel{Dock=DockStyle.Fill,BackColor=panel,Padding=new Padding(13)};
+      task.Multiline=true;task.Dock=DockStyle.Fill;task.BackColor=panel;task.ForeColor=Color.White;task.BorderStyle=BorderStyle.None;task.MaxLength=4000;
+      composer.Controls.Add(task);
+      var hint=new Label{Text="e.g. Open Notepad and type a meeting agenda…",ForeColor=muted,BackColor=panel,AutoSize=true,Location=new Point(15,14),Cursor=Cursors.IBeam};
+      composer.Controls.Add(hint);hint.BringToFront();hint.Click+=delegate{task.Focus();};
+      task.TextChanged+=delegate{hint.Visible=task.TextLength==0;};
+      Round(composer,12);main.Controls.Add(composer,0,4);
+      var bar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Padding=new Padding(0,8,0,0)};
+      run=Button("Run task",accent,bg);stop=Button("Stop",panel,Color.Salmon);
+      var voice=Button("Voice typing",panel,Color.White);
+      bar.Controls.Add(run);bar.Controls.Add(voice);bar.Controls.Add(stop);main.Controls.Add(bar,0,5);
+      run.Click+=delegate{StartTask();};stop.Click+=delegate{StopTask();};voice.Click+=delegate{task.Focus();WinVoice();};
+      main.Controls.Add(LabelText("Session activity",13,Color.White,FontStyle.Bold),0,6);
+      var activity=new Panel{Dock=DockStyle.Fill,BackColor=panel,Padding=new Padding(12)};
+      log.Multiline=true;log.ReadOnly=true;log.ScrollBars=ScrollBars.Vertical;log.Dock=DockStyle.Fill;log.BackColor=panel;log.ForeColor=muted;log.BorderStyle=BorderStyle.None;
+      activity.Controls.Add(log);Round(activity,12);main.Controls.Add(activity,0,7);
+      Log("Ready. Select a provider and enter its API key to begin.");
+      Log("Screenshots go to your selected provider.");
+    }
+    Button Button(string text,Color back,Color fore){
+      var b=new Button{Text=text,AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=back,ForeColor=fore,Padding=new Padding(10,0,10,0),Margin=new Padding(0,2,8,0),Cursor=Cursors.Hand};
+      b.FlatAppearance.BorderSize=0;b.FlatAppearance.MouseOverBackColor=Color.FromArgb(Math.Min(255,back.R+12),Math.Min(255,back.G+12),Math.Min(255,back.B+12));Round(b,8);return b;
+    }
     void ChooseProvider(){
       using(var dialog=new Form{Text="Provider settings",Size=new Size(470,245),StartPosition=FormStartPosition.CenterParent,BackColor=bg,ForeColor=Color.White,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}){
         var panelLayout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(18),ColumnCount=1,RowCount=5};
